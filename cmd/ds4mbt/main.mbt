@@ -1062,7 +1062,7 @@ async fn run_tool(config : Config, call : ToolCall) -> String raise Error {
           "read " + request.path + " directory\n" + entries.join("\n")
         }
         _ => {
-          let text = @fs.read_file(full_path).text()
+          let text = @fs.read_text(full_path)
           let rendered = line_numbered_text(
             text,
             request.start_line,
@@ -1088,7 +1088,7 @@ async fn run_tool(config : Config, call : ToolCall) -> String raise Error {
       match split_body_2(call.body) {
         None => "write error: expected path, separator, and complete contents"
         Some((path, content)) => {
-          @fs.write_file(
+          @fs.write_text(
             path_in_cwd(config.cwd, path),
             content,
             create_mode=@fs.CreateOrTruncate,
@@ -1105,13 +1105,13 @@ async fn run_tool(config : Config, call : ToolCall) -> String raise Error {
         None => "edit error: expected path, old text, and replacement text"
         Some((path, old_text, new_text)) => {
           let full_path = path_in_cwd(config.cwd, path)
-          let original = @fs.read_file(full_path).text()
+          let original = @fs.read_text(full_path)
           let line = first_line_of_match(original, old_text)
           let replaced = original.replace(old=old_text, new=new_text)
           if replaced == original {
             "edit " + path + ": old text not found"
           } else {
-            @fs.write_file(
+            @fs.write_text(
               full_path,
               replaced,
               create_mode=@fs.CreateOrTruncate,
@@ -1125,15 +1125,17 @@ async fn run_tool(config : Config, call : ToolCall) -> String raise Error {
       }
     "bash" => {
       let command = call.body.trim().to_owned()
-      let (code, output) = @process.collect_output_merged(
+      let result = @process.run(
         "bash",
         ["-lc", command],
         cwd=config.cwd,
+        stdout=Collect,
+        stderr=DuplicateStdout,
       )
       "bash exit " +
-      code.to_string() +
+      result.exit_code.to_string() +
       "\n" +
-      truncate_output(output.text(), 20000)
+      truncate_output(result.stdout_text(), 20000)
     }
     other => "tool error: unknown tool " + other
   }
@@ -1180,6 +1182,7 @@ async fn generate_once(
   } else {
     config.n_predict
   }
+  let stdout_text = @io.Utf8Writer(stdout)
   let out = StringBuilder::new(size_hint=4096)
   let renderer = ThinkRenderer::new(think_mode.enabled())
   while generated < max_tokens {
@@ -1193,17 +1196,17 @@ async fn generate_once(
     }
     let piece = engine.token_text(token)
     out.write_string(piece)
-    stdout.write(renderer.render_piece(piece))
+    stdout_text.write(renderer.render_piece(piece))
     stdout.flush()
     session.eval(token)
     generated = generated + 1
   }
   let tail = renderer.finish()
   if tail != "" {
-    stdout.write(tail)
+    stdout_text.write(tail)
   }
   if !renderer.last_output_newline {
-    stdout.write("\n")
+    stdout_text.write("\n")
   }
   stdout.flush()
   out.to_string()
@@ -1221,11 +1224,12 @@ async fn run_agent(config : Config) -> Unit raise Error {
       config.seed
     },
   )
-  let stdout = @io.BufferedWriter::new(@stdio.stdout, size=4096)
+  let stdout = @io.BufferedWriter(@stdio.stdout, size=4096)
+  let stdout_text = @io.Utf8Writer(stdout)
   let mut transcript = "Task:\n" + config.task + "\n\nWorkspace: " + config.cwd
   let mut turn = 0
   while turn < config.max_turns {
-    stdout.write("[thinking turn " + (turn + 1).to_string() + "]\n")
+    stdout_text.write("[thinking turn " + (turn + 1).to_string() + "]\n")
     stdout.flush()
     let response = generate_once(engine, sampler, config, transcript, stdout)
     let calls = parse_tools(response)
@@ -1233,14 +1237,14 @@ async fn run_agent(config : Config) -> Unit raise Error {
       return
     }
     for call in calls {
-      stdout.write("[" + tool_summary(call) + "]\n")
+      stdout_text.write("[" + tool_summary(call) + "]\n")
     }
     stdout.flush()
     let observations = run_tools_parallel(config, calls)
     for observation in observations {
-      stdout.write(observation)
+      stdout_text.write(observation)
       if !observation.has_suffix("\n") {
-        stdout.write("\n")
+        stdout_text.write("\n")
       }
       stdout.flush()
     }
@@ -1251,7 +1255,7 @@ async fn run_agent(config : Config) -> Unit raise Error {
       observations.join("\n\n")
     turn = turn + 1
   }
-  stdout.write("ds4mbt: stopped after max turns\n")
+  stdout_text.write("ds4mbt: stopped after max turns\n")
   stdout.flush()
 }
 

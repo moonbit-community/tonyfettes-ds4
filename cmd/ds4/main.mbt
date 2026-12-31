@@ -467,7 +467,8 @@ async fn generate(config : Config) -> Unit raise Error {
       config.seed
     },
   )
-  let stdout = @io.BufferedWriter::new(@stdio.stdout, size=4096)
+  let stdout = @io.BufferedWriter(@stdio.stdout, size=4096)
+  let stdout_text = @io.Utf8Writer(stdout)
   let renderer = ThinkRenderer::new(think_mode.enabled())
   while generated < max_tokens {
     let token = session.sample(
@@ -478,17 +479,17 @@ async fn generate(config : Config) -> Unit raise Error {
     if token == eos || token < 0 {
       break
     }
-    stdout.write(renderer.render_piece(engine.token_text(token)))
+    stdout_text.write(renderer.render_piece(engine.token_text(token)))
     stdout.flush()
     session.eval(token)
     generated = generated + 1
   }
   let tail = renderer.finish()
   if tail != "" {
-    stdout.write(tail)
+    stdout_text.write(tail)
   }
   if !renderer.last_output_newline {
-    stdout.write("\n")
+    stdout_text.write("\n")
   }
   stdout.flush()
 }
